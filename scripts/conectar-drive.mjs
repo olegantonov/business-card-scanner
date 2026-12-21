@@ -27,6 +27,12 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// o wrangler precisa rodar na raiz do projeto, onde esta o wrangler.toml,
+// seja qual for a pasta de onde o script foi chamado
+const RAIZ = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 const ESCOPO = 'https://www.googleapis.com/auth/drive.file';
 const NOME_PASTA = 'Cartões de visita (cópia do scanner)';
@@ -119,6 +125,7 @@ function gravarSegredos(segredos) {
   return new Promise((resolve, reject) => {
     // o JSON vai pela entrada padrao: nunca toca o disco nem a tela
     const filho = spawn('npx', ['wrangler', 'secret', 'bulk'], {
+      cwd: RAIZ,
       stdio: ['pipe', 'inherit', 'inherit'],
       shell: process.platform === 'win32'
     });

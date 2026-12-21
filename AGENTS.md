@@ -17,10 +17,12 @@ src/auth.js      código único por pessoa, hash SHA-256, papéis (equipe/admin)
 src/fila.js      fila, leitura em segundo plano, frente/verso, R2
 src/publica.js   API /v1 somente leitura e tokens
 src/webhooks.js  disparo assinado em HMAC-SHA256
+src/drive.js     copia opcional das fotos dos contatos no Google Drive
 src/gemini.js    prompt, schema JSON e chamada à API do Google
 src/planilha.js  gerador de .xlsx à mão (ZIP + XML), sem dependência
 src/db.js        gravação, busca, duplicados, estatísticas, exportação
 public/          interface em HTML/CSS/JS puro + docs.html (servido em /docs)
+scripts/         conectar-drive.mjs: autoriza a conta Google e grava os segredos
 migrations/      SQL numerado, aplicado manualmente pelo wrangler
 ```
 
@@ -46,9 +48,18 @@ nem o recrie com valores de exemplo por cima de um existente.
 `ctx.waitUntil()`, então cartões que o Gemini está lendo naquele instante ficam
 presos em `lendo`, sem erro registrado — parece travamento e não é. A varredura
 devolve para `na_fila` após 2 minutos e o Cron Trigger (1 min) reprocessa, com até
-3 tentativas. **Antes de publicar, verifique se há cartões em `na_fila`/`lendo` e
-avise quem estiver escaneando.** Se aparecer um cartão travado, cheque se houve
-deploy recente antes de investigar como bug.
+3 tentativas; a terceira interrupção vira `erro`. **Antes de publicar, verifique se
+há cartões em `na_fila`/`lendo` e avise quem estiver escaneando.** Se aparecer um
+cartão travado, cheque se houve deploy recente antes de investigar como bug.
+`wrangler secret put` e `secret bulk` também publicam uma versão nova: mesma regra.
+
+**O `waitUntil` morre 30 s depois da resposta, sem registrar erro.** Até a versão
+1.0.0 a chamada ao Gemini não tinha prazo e a varredura devolvia para `na_fila` o
+cartão interrompido pela terceira vez, onde a seleção (`tentativas < 3`) nunca mais
+o via: 9 cartões ficaram parados de setembro a dezembro de 2026 sem aparecer como
+erro. Hoje a leitura desiste em 25 s (`PRAZO_LEITURA_MS` em `src/gemini.js`) e a
+varredura marca `erro`. Qualquer trabalho novo em `waitUntil` precisa caber nesse
+prazo ou deixar o resto para o cron (como `copiarVarios()` em `src/drive.js`).
 
 **Arquivos estáticos não passam pelo Worker.** A camada de assets da Cloudflare
 responde `/`, `/style.css`, `/app.js` etc. **antes** de o Worker rodar. Consequências:
@@ -68,8 +79,11 @@ para responder.
 ## Regras que não se negociam
 
 - **Nenhum segredo em arquivo.** `GEMINI_API_KEY` e `ACCESS_CODE` vão por
-  `wrangler secret put`. Códigos de pessoa, tokens de API e segredos de webhook
-  são gravados como hash/valor no banco e exibidos **uma única vez** na criação.
+  `wrangler secret put`; os quatro segredos do Drive (`GOOGLE_CLIENT_ID`,
+  `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `DRIVE_PASTA_ID`) vão pelo
+  `scripts/conectar-drive.mjs`, que os passa ao wrangler pela entrada padrão.
+  Códigos de pessoa, tokens de API e segredos de webhook são gravados como
+  hash/valor no banco e exibidos **uma única vez** na criação.
 - **A API `/v1` é somente leitura.** Não adicione endpoint de escrita sem decisão
   explícita de quem mantém o sistema: é o que limita o estrago de um token vazado.
 - **Fotos não são expostas na API pública** — só os sinalizadores `tem_foto` e
@@ -106,7 +120,8 @@ extração do JSON nos dois formatos de resposta do Google, normalização de ca
 chave de busca sem acentos e geração do CSV. Não há framework: um helper `teste()`
 de três linhas e `node:assert/strict`.
 
-Ao mexer em `src/gemini.js`, `src/db.js` ou `src/planilha.js`, acrescente caso de
+Ao mexer em `src/gemini.js`, `src/db.js`, `src/planilha.js` ou nas funções puras
+de `src/drive.js` (`nomeArquivo`, `descricao`, `corpoMultipart`), acrescente caso de
 teste. Para o restante (fila, auth, webhooks), o caminho é exercitar a API
 publicada — não monte mock de D1 nem de R2.
 
@@ -130,6 +145,19 @@ na_fila → lendo → aguardando → confirmado
 `processar()` é idempotente: só pega quem está em `na_fila`, usando o `changes` do
 UPDATE como trava. Preserve isso ao mexer — sem essa trava, cron e `waitUntil`
 leem o mesmo cartão duas vezes e você paga a chamada ao Gemini em dobro.
+
+## Cópia no Drive
+
+Coluna `contatos.drive_status`: `NULL` (ainda não copiado) → `copiando` → `copiado`,
+ou `erro` depois de 6 tentativas com 10 min entre elas. `copiarContato()` usa a mesma
+trava por `changes` da fila. Se uma cópia morrer no meio, a próxima procura no Drive
+os arquivos com `appProperties.contato_id` antes de enviar, para não duplicar foto:
+não tire essa busca. O escopo OAuth é `drive.file`, então o Worker só enxerga o que
+ele criou; uma pasta criada à mão no Drive não serve de destino.
+
+Só contato **confirmado** vai para o Drive, pela mesma regra da base. Exclusão no
+sistema manda os arquivos para a lixeira do Drive (LGPD); ao mexer em
+exclusão, preserve isso.
 
 ## Commits
 

@@ -189,8 +189,17 @@ export function extrairJson(resposta) {
   return null;
 }
 
-async function chamar(url, body, apiKey) {
+/**
+ * Prazo total da leitura, somando as duas tentativas de formato. O waitUntil
+ * da Cloudflare corta tudo 30 s depois da resposta, sem registrar erro: o
+ * cartao ficava parado em "lendo" sem explicacao. Parando antes, o erro fica
+ * gravado e a fila trata como qualquer outra falha.
+ */
+const PRAZO_LEITURA_MS = 25_000;
+
+async function chamar(url, body, apiKey, prazoMs) {
   let resp;
+  let texto;
   try {
     resp = await fetch(url, {
       method: 'POST',
@@ -198,12 +207,16 @@ async function chamar(url, body, apiKey) {
         'content-type': 'application/json',
         'x-goog-api-key': apiKey
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(prazoMs)
     });
+    texto = await resp.text();
   } catch (e) {
+    if (e?.name === 'TimeoutError') {
+      return { ok: false, status: 0, esgotou: true, json: null, texto: `a IA não respondeu em ${Math.round(prazoMs / 1000)} s` };
+    }
     return { ok: false, status: 0, json: null, texto: `falha de rede: ${e?.message || e}` };
   }
-  const texto = await resp.text();
   let json = null;
   try { json = JSON.parse(texto); } catch { /* resposta nao-JSON */ }
   return { ok: resp.ok, status: resp.status, json, texto };
@@ -250,15 +263,18 @@ export async function lerCartao(config, imagens) {
   const ordem = modo === 'interactions' ? ['interactions', 'generate'] : ['generate', 'interactions'];
 
   const erros = [];
+  const limite = Date.now() + PRAZO_LEITURA_MS;
   for (const tentativa of ordem) {
+    const restante = limite - Date.now();
+    if (restante < 3_000) break;
     const { url, body } = montar[tentativa](modelo, lados, base);
-    const r = await chamar(url, body, config.apiKey);
+    const r = await chamar(url, body, config.apiKey, restante);
 
     if (!r.ok) {
       const msg = r.json?.error?.message || r.texto?.slice(0, 300) || `HTTP ${r.status}`;
       erros.push(`[${tentativa}] ${r.status}: ${msg}`);
-      // 401/403 = chave invalida: nao adianta tentar o outro formato
-      if (r.status === 401 || r.status === 403) break;
+      // 401/403 = chave invalida; prazo esgotado = o outro formato nao teria tempo
+      if (r.status === 401 || r.status === 403 || r.esgotou) break;
       continue;
     }
 

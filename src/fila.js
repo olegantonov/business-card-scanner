@@ -7,7 +7,9 @@
  * esperando na aba de conferencia.
  *
  * Se o Worker for encerrado antes de terminar a leitura, o cartao fica em
- * "na_fila" e o Cron Trigger (a cada 2 min) retoma. Nada se perde.
+ * "lendo"; a varredura o devolve para "na_fila" e o Cron Trigger (a cada
+ * minuto) retoma. Depois de MAX_TENTATIVAS interrompidas, vira "erro" e
+ * aparece na conferencia. Nada se perde.
  */
 
 import { lerCartao } from './gemini.js';
@@ -162,11 +164,31 @@ export async function processar(env, id) {
 export async function varrerFila(env, limite = 5) {
   const corte = new Date(Date.now() - MINUTOS_TRAVADO * 60_000).toISOString();
 
+  // leitura que morreu no meio na ultima tentativa: vira erro, para aparecer na
+  // conferencia. Devolver para "na_fila" deixava o cartao invisivel para sempre,
+  // porque a selecao abaixo so pega quem ainda tem tentativa sobrando.
+  await env.DB.prepare(
+    `UPDATE pendentes SET status = 'erro', erro = ?, atualizado_em = ?
+     WHERE status = 'lendo' AND atualizado_em < ? AND tentativas >= ?`
+  ).bind(
+    'A leitura foi interrompida antes de terminar em todas as tentativas. Mande ler de novo.',
+    agora(), corte, MAX_TENTATIVAS
+  ).run();
+
   // cartoes que entraram em "lendo" e nunca saiu de la
   await env.DB.prepare(
     `UPDATE pendentes SET status = 'na_fila', atualizado_em = ?
      WHERE status = 'lendo' AND atualizado_em < ?`
   ).bind(agora(), corte).run();
+
+  // os que ja ficaram presos assim antes desta correcao
+  await env.DB.prepare(
+    `UPDATE pendentes SET status = 'erro', erro = ?, atualizado_em = ?
+     WHERE status = 'na_fila' AND tentativas >= ?`
+  ).bind(
+    'A leitura foi interrompida antes de terminar em todas as tentativas. Mande ler de novo.',
+    agora(), MAX_TENTATIVAS
+  ).run();
 
   const { results } = await env.DB.prepare(
     `SELECT id FROM pendentes WHERE status = 'na_fila' AND tentativas < ?

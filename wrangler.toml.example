@@ -49,3 +49,6 @@ NOME_GABINETE = "Gabinete"
 # Segredos (NAO ficam neste arquivo):
 #   npx wrangler secret put GEMINI_API_KEY   # obrigatorio
 #   npx wrangler secret put ACCESS_CODE      # codigo mestre de administracao
+# Copia no Google Drive (opcional): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
+# GOOGLE_REFRESH_TOKEN e DRIVE_PASTA_ID, gravados de uma vez por
+#   node scripts/conectar-drive.mjs caminho/do/client_secret.json

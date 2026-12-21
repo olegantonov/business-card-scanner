@@ -15,13 +15,14 @@ pessoa da equipe confere a leitura antes de gravar na base.
   precisam de uma lista de contatos conferida, com setor, prioridade e temas. A
   interface está em português e aceita uma faixa institucional opcional (brasão e
   nome do órgão).
-- **Estado atual:** versão 1.0.0 no `package.json`. O fluxo funciona de ponta a ponta:
-  captura, fila, leitura, conferência, planilha, API de consulta e webhooks. Os testes
-  automáticos cobrem só as funções puras (17 testes em `npm test`). Fila, acesso e
+- **Estado atual:** versão 1.1.0 no `package.json`. O fluxo funciona de ponta a ponta:
+  captura, fila, leitura, conferência, planilha, API de consulta, webhooks e cópia
+  opcional no Google Drive. Os testes automáticos cobrem só as funções puras (22
+  testes em `npm test`). Fila, acesso e
   webhooks não têm teste automatizado.
 - **Como rodar:** você precisa de uma conta na Cloudflare e de uma chave da API do
   Gemini. Instale com `npm install`, copie `wrangler.toml.example` para
-  `wrangler.toml`, crie o banco e o bucket, aplique as três migrações e rode
+  `wrangler.toml`, crie o banco e o bucket, aplique as quatro migrações e rode
   `npm run dev`. O passo a passo está em [Instalação](#instalação-passo-a-passo).
 
 ![Fluxo do cartão: o celular envia a foto ao Worker, que grava na fila (D1 e R2); o Gemini lê em segundo plano; uma pessoa confere; o contato vai para a tabela contatos, de onde saem planilha, API e webhooks](docs/fluxo-do-cartao.svg)
@@ -58,6 +59,8 @@ pessoa da equipe confere a leitura antes de gravar na base.
   respeitando os filtros da tela.
 - **API de consulta** somente leitura e **webhooks** assinados para outros sistemas,
   com documentação em `/docs`.
+- **Cópia no Google Drive (opcional):** as fotos de cada contato confirmado vão para
+  uma pasta privada no Drive, com os dados na descrição do arquivo.
 - Campos de origem (evento e local): você preenche uma vez e eles valem para os
   cartões seguintes do mesmo evento.
 
@@ -121,6 +124,7 @@ npx wrangler r2 bucket create cartoes-imagens
 npx wrangler d1 execute cartoes-visita --remote --file=./migrations/0001_init.sql
 npx wrangler d1 execute cartoes-visita --remote --file=./migrations/0002_fila_usuarios.sql
 npx wrangler d1 execute cartoes-visita --remote --file=./migrations/0003_verso_sigla_api.sql
+npx wrangler d1 execute cartoes-visita --remote --file=./migrations/0004_copia_drive.sql
 ```
 
 ### 5. Rodar na sua máquina
@@ -185,6 +189,7 @@ Segredos (via `wrangler secret put`, nunca no arquivo):
 |---|---|
 | `GEMINI_API_KEY` | Chave da API do Google. Obrigatória |
 | `ACCESS_CODE` | Código mestre de administração. Sem ele, você não cadastra a primeira pessoa da equipe |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `DRIVE_PASTA_ID` | Cópia no Google Drive. Opcionais; o `scripts/conectar-drive.mjs` grava os quatro |
 
 Para testes com um servidor falso, `GEMINI_BASE_URL` no `.dev.vars` troca o endereço
 da API do Google.
@@ -219,13 +224,15 @@ business-card-scanner/
 ├── migrations/
 │   ├── 0001_init.sql            contatos + eventos
 │   ├── 0002_fila_usuarios.sql   pendentes (fila) + usuarios (acesso)
-│   └── 0003_verso_sigla_api.sql sigla, verso, api_tokens, webhooks
+│   ├── 0003_verso_sigla_api.sql sigla, verso, api_tokens, webhooks
+│   └── 0004_copia_drive.sql     situação da cópia de cada contato no Drive
 ├── src/
 │   ├── index.js                roteador: interface, API interna (/api) e API pública (/v1)
 │   ├── auth.js                 código por pessoa, hash SHA-256, papéis
 │   ├── fila.js                 fila, leitura em segundo plano, frente e verso, R2
 │   ├── publica.js              API /v1 de consulta e tokens de leitura
 │   ├── webhooks.js             disparo assinado em HMAC-SHA256
+│   ├── drive.js                cópia das fotos dos contatos no Google Drive
 │   ├── gemini.js               prompt, esquema JSON e chamada à API do Google
 │   ├── planilha.js             gerador de .xlsx (ZIP + XML, sem dependência)
 │   └── db.js                   gravação, busca, duplicados, estatísticas, exportação
@@ -233,6 +240,7 @@ business-card-scanner/
 │   ├── brasao.svg              Brasão da República (variante colorida chapada)
 │   └── docs.html               documentação da API, servida em /docs
 ├── docs/fluxo-do-cartao.svg    diagrama do fluxo usado neste README
+├── scripts/conectar-drive.mjs  conecta a conta Google da cópia no Drive
 ├── test/extractor.test.js      testes das funções puras (npm test)
 └── exemplo/cartao-exemplo.png  cartão fictício para testar
 ```
@@ -284,6 +292,60 @@ dependência de runtime no Worker.
 > **A planilha leva dado pessoal de terceiros**, com telefone e e-mail em claro. A
 > resposta sai com `cache-control: no-store`, mas o arquivo baixado fica sob a
 > responsabilidade de quem baixou.
+
+## Cópia no Google Drive (opcional)
+
+Sem configuração extra, fotos e dados ficam só na Cloudflare (R2 e D1). Com a cópia
+ligada, cada contato **confirmado** tem as fotos do cartão (frente e verso) enviadas
+para uma pasta privada no Google Drive logo depois da confirmação:
+
+- **Nome do arquivo:** `2026-09-02 Ana Souza - CNPq (frente).jpg`, que ordena a pasta
+  por data.
+- **Descrição do arquivo:** os dados do contato, um por linha (nome, cargo, empresa,
+  e-mail, telefones, cidade, evento). A busca do Drive indexa a descrição, então dá
+  para achar o cartão pelo e-mail ou pela empresa sem abrir o sistema.
+- **Edição no sistema:** atualiza o nome e a descrição dos arquivos no Drive.
+- **Exclusão no sistema:** manda os arquivos para a lixeira do Drive, que o Google
+  esvazia sozinho em 30 dias.
+- **Cartão ainda na fila:** não vai para o Drive, assim como não vai para a base.
+
+Os contatos que já existiam quando a cópia foi ligada sobem aos poucos pelo cron, 20
+por minuto, dos mais antigos para os mais novos. Num lote grande de aprovação, o que
+não couber nos 30 s do `waitUntil` também fica para o cron.
+
+**Como ligar.** Você precisa de um cliente OAuth do tipo *App para computador*, num
+projeto do Google Cloud com a API do Google Drive ativada. Baixe o
+`client_secret.json` dele e rode, fora do horário de escaneamento:
+
+```bash
+node scripts/conectar-drive.mjs caminho/do/client_secret.json
+```
+
+O script mostra um link. Abra no navegador do mesmo computador, entre com a conta
+onde a cópia deve ficar e clique em *Permitir*. O script cria a pasta *Cartões de
+visita (cópia do scanner)* nessa conta e grava os quatro segredos no Worker. Nenhum
+segredo aparece na tela nem vai para arquivo. Gravar segredo publica uma versão nova
+do Worker e interrompe leituras em andamento, como qualquer deploy.
+
+A autorização pede só o escopo `drive.file`: o sistema enxerga os arquivos que ele
+mesmo criou e nada mais do Drive da conta. Se a tela de consentimento do projeto
+estiver em modo de teste, a autorização vence em 7 dias, e o script avisa quando
+for o caso.
+
+**Acompanhar.** A aba *Integrações* (só administração) mostra quantos contatos já
+foram copiados, quantos aguardam e quantos deram erro, com a última mensagem de
+erro. Cada contato tem 6 tentativas, com 10 minutos entre elas. Depois disso, fica
+como erro até alguém clicar em *Tentar de novo os que deram erro*.
+
+**Reconectar** (autorização revogada ou vencida): rode o script de novo passando a
+pasta atual, para não criar outra:
+
+```bash
+node scripts/conectar-drive.mjs caminho/do/client_secret.json --pasta ID_DA_PASTA
+```
+
+**Desligar:** `npx wrangler secret delete DRIVE_PASTA_ID`. O que já está no Drive
+continua lá.
 
 ## Acesso da equipe
 
@@ -338,7 +400,9 @@ pessoa. O servidor tira do código o nome de quem registrou.
 `na_fila` → `lendo` → `aguardando` (pronto para conferir) → `confirmado`
 
 Se a leitura falhar 3 vezes, o cartão para em `erro` e aparece na conferência com o
-motivo e um botão para tentar de novo. `descartado` marca o cartão recusado na
+motivo e um botão para tentar de novo. Vale também para a leitura interrompida no
+meio (um deploy, ou o Gemini levando mais de 25 s): na terceira interrupção o cartão
+vira `erro`, em vez de ficar parado sem aviso. `descartado` marca o cartão recusado na
 conferência; o descarte apaga as fotos do R2.
 
 ## API pública e webhooks
@@ -393,15 +457,17 @@ Os testes rodam com Node puro, sem rede e sem banco. Cobrem a extração do JSON
 dois formatos de resposta da API do Google, a normalização dos campos (acentos,
 e-mails, UF, valores fora da lista), a chave de busca sem acentos, a geração do CSV e
 a montagem do `.xlsx` (CRC32, nome das colunas depois de Z, peças obrigatórias do
-pacote). Últimas linhas da saída atual:
+pacote) e, na cópia do Drive, o nome do arquivo, a descrição e o corpo do upload.
+Últimas linhas da saída atual:
 
 ```
-  ok  crc32 bate com o valor conhecido de "123456789"
-  ok  letraColuna cobre a virada de A para AA
-  ok  xlsx e um ZIP com as pecas que o Excel exige
-  ok  xlsx descarta caractere de controle que o OCR devolve
+  ok  nome do arquivo no Drive leva data, nome e sigla, sem caractere proibido
+  ok  nome do arquivo sem nome nem empresa ainda identifica o lado
+  ok  descricao do Drive lista so os campos preenchidos e fecha com o id
+  ok  descricao longa e cortada sem perder o id
+  ok  upload multipart leva metadados em UTF-8 e os bytes da foto intactos
 
-17 testes passaram.
+22 testes passaram.
 ```
 
 ## Custos
@@ -421,6 +487,9 @@ pacote). Últimas linhas da saída atual:
 - Os dados são pessoais de terceiros. Use códigos de acesso individuais, restrinja o
   link à equipe e trate o banco conforme a LGPD (finalidade declarada, prazo de guarda
   e exclusão; a rota `DELETE /api/contatos/:id` atende a exclusão).
+- Com a cópia no Google Drive ligada, as fotos e os dados dos contatos confirmados
+  passam a existir também na conta Google conectada. A pasta nasce privada; trate o
+  compartilhamento dela com o mesmo cuidado do acesso ao sistema.
 - A tabela `eventos` registra quem criou, editou ou excluiu cada contato.
 
 ---
@@ -438,10 +507,11 @@ background, and a team member reviews the result before it goes into the contact
   contact list with sector, priority and topics. The interface is in Brazilian
   Portuguese and supports an optional institutional header (coat of arms and agency
   name).
-- **Status:** version 1.0.0 in `package.json`. The full flow works: capture, queue,
+- **Status:** version 1.1.0 in `package.json`. The full flow works: capture, queue,
   reading, human review (one by one or in batches of up to 50), `.xlsx`/CSV export, a
-  read-only `/v1` API with bearer tokens, and HMAC-SHA256 signed webhooks. Automated
-  tests cover the pure functions only (17 tests, `npm test`).
+  read-only `/v1` API with bearer tokens, HMAC-SHA256 signed webhooks and an optional
+  Google Drive backup of confirmed cards (`scripts/conectar-drive.mjs`). Automated
+  tests cover the pure functions only (22 tests, `npm test`).
 - **How to run:** you need a Cloudflare account and a Gemini API key.
 
 ```bash

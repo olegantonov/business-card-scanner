@@ -15,6 +15,10 @@ import {
 } from './fila.js';
 import { rotearPublica, contatoPublico, novoToken, hashToken } from './publica.js';
 import { disparar, EVENTOS, novoSegredo, testar, podarEntregas } from './webhooks.js';
+import {
+  copiarContato, copiarVarios, copiarPendentes, atualizarCopia, apagarCopia,
+  situacaoDrive, retomarErros
+} from './drive.js';
 
 const json = (dados, status = 200) => new Response(JSON.stringify(dados), {
   status,
@@ -89,6 +93,7 @@ async function rotaConfirmar(request, env, ctx, id, usuario) {
   if (!r.ok) return erro(r.erro, 409);
 
   ctx.waitUntil(disparar(env, 'contato.criado', contatoPublico(r.contato)));
+  ctx.waitUntil(copiarContato(env, r.contato.id));
   return json(r, 201);
 }
 
@@ -107,6 +112,7 @@ async function rotaAtualizar(request, env, ctx, id, usuario) {
   await registrarEvento(env.DB, id, 'editado', contato.nome, usuario.nome);
 
   ctx.waitUntil(disparar(env, 'contato.atualizado', contatoPublico(contato)));
+  ctx.waitUntil(atualizarCopia(env, id));
   return json({ ok: true, contato });
 }
 
@@ -121,6 +127,7 @@ async function rotaExcluir(env, ctx, id, usuario) {
   await registrarEvento(env.DB, id, 'excluido', atual.nome || '', usuario.nome);
 
   ctx.waitUntil(disparar(env, 'contato.excluido', { id, nome: atual.nome || null }));
+  ctx.waitUntil(apagarCopia(env, id));
   return json({ ok: true });
 }
 
@@ -169,6 +176,8 @@ async function rotaLote(request, env, ctx, usuario) {
   for (const contato of r.contatos) {
     ctx.waitUntil(disparar(env, 'contato.criado', contatoPublico(contato)));
   }
+  // o waitUntil so dura 30 s: copia o que der agora, o cron copia o resto
+  if (r.contatos.length) ctx.waitUntil(copiarVarios(env, r.contatos.map((c) => c.id), 20_000));
   // o lote de releitura so devolveu os cartoes para a fila; a IA roda agora
   if (acao === 'reprocessar' && r.feitos.length) ctx.waitUntil(varrerFila(env, r.feitos.length));
 
@@ -234,10 +243,11 @@ async function rotaCriarWebhook(request, env, usuario) {
 }
 
 export default {
-  /** Cron Trigger: retoma cartoes que ficaram para tras e poda o log. */
+  /** Cron Trigger: retoma cartoes que ficaram para tras, copia para o Drive e poda o log. */
   async scheduled(evento, env, ctx) {
     ctx.waitUntil(varrerFila(env, 10));
     ctx.waitUntil(podarEntregas(env));
+    ctx.waitUntil(copiarPendentes(env, { limite: 20, prazoMs: 45_000 }));
   },
 
   async fetch(request, env, ctx) {
@@ -355,7 +365,7 @@ export default {
       if (idContato && metodo === 'DELETE') return await rotaExcluir(env, ctx, idContato[1], usuario);
 
       /* administracao */
-      const soAdmin = /^\/api\/(usuarios|tokens|webhooks)/.test(caminho);
+      const soAdmin = /^\/api\/(usuarios|tokens|webhooks|drive)/.test(caminho);
       if (soAdmin && usuario.papel !== 'admin') {
         return erro('Só a administração pode acessar esta área.', 403);
       }
@@ -395,6 +405,13 @@ export default {
         return json({ webhooks: results || [], entregas: entregas || [], eventos: EVENTOS });
       }
       if (caminho === '/api/webhooks' && metodo === 'POST') return await rotaCriarWebhook(request, env, usuario);
+
+      if (caminho === '/api/drive' && metodo === 'GET') return json(await situacaoDrive(env));
+      if (caminho === '/api/drive/retomar' && metodo === 'POST') {
+        const n = await retomarErros(env);
+        if (n) ctx.waitUntil(copiarPendentes(env, { limite: 10, prazoMs: 20_000 }));
+        return json({ ok: true, retomados: n });
+      }
       if (testeHook && metodo === 'POST') return json(await testar(env, testeHook[1]));
       if (idHook && metodo === 'DELETE') {
         await env.DB.prepare('DELETE FROM webhooks WHERE id = ?').bind(idHook[1]).run();

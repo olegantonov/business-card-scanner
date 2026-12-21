@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { extrairJson, normalizar } from '../src/gemini.js';
 import { chaveBusca, paraCsv, paraXlsx, linhaExport, COLUNAS_EXPORT, montarContato, normalizarBusca } from '../src/db.js';
 import { letraColuna, crc32 } from '../src/planilha.js';
+import { nomeArquivo, descricao, corpoMultipart } from '../src/drive.js';
 
 globalThis.crypto ??= (await import('node:crypto')).webcrypto;
 
@@ -146,6 +147,45 @@ teste('xlsx descarta caractere de controle que o OCR devolve', () => {
   const bytes = paraXlsx([{ nome: `Ana${String.fromCharCode(7)}` }]);
   const texto = new TextDecoder().decode(bytes);
   assert.ok(texto.includes('<t xml:space="preserve">Ana</t>'));
+});
+
+/* --- copia no Google Drive --- */
+teste('nome do arquivo no Drive leva data, nome e sigla, sem caractere proibido', () => {
+  const n = nomeArquivo(
+    { criado_em: '2026-09-02T18:44:15.121Z', nome: 'Ana/Souza: "Dra"', sigla: 'CNPq', empresa: 'Conselho Nacional' },
+    'frente', 'image/jpeg'
+  );
+  assert.equal(n, '2026-09-02 Ana Souza Dra - CNPq (frente).jpg');
+});
+
+teste('nome do arquivo sem nome nem empresa ainda identifica o lado', () => {
+  assert.equal(nomeArquivo({ criado_em: '2026-01-05T10:00:00Z' }, 'verso', 'image/png'), '2026-01-05 Sem nome (verso).png');
+});
+
+teste('descricao do Drive lista so os campos preenchidos e fecha com o id', () => {
+  const d = descricao({ id: 'abc', nome: 'Ana', cargo: '', email: 'ana@x.gov.br', observacoes: 'nota interna' });
+  assert.equal(d, 'Nome: Ana\nE-mail: ana@x.gov.br\nId no scanner: abc');
+});
+
+teste('descricao longa e cortada sem perder o id', () => {
+  const longo = 'x'.repeat(400);
+  const d = descricao({ id: 'xyz', nome: longo, cargo: longo, empresa: longo, departamento: longo, endereco: longo,
+    email: longo, email_secundario: longo, site: longo, origem_evento: longo, origem_local: longo,
+    celular: longo, telefone: longo, cidade: longo });
+  assert.ok(d.endsWith('\nId no scanner: xyz'));
+  assert.ok(d.length <= 3500 + '\nId no scanner: xyz'.length);
+});
+
+teste('upload multipart leva metadados em UTF-8 e os bytes da foto intactos', () => {
+  const foto = new Uint8Array([0xff, 0xd8, 0x0d, 0x0a, 0x2d, 0x00, 0xff, 0xd9]);
+  const corpo = corpoMultipart({ name: 'Ação.jpg' }, foto, 'image/jpeg', 'fr');
+  const cabeca = new TextEncoder().encode(
+    '--fr\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{"name":"Ação.jpg"}\r\n'
+    + '--fr\r\nContent-Type: image/jpeg\r\n\r\n'
+  );
+  assert.deepEqual(corpo.subarray(0, cabeca.length), cabeca);
+  assert.deepEqual(corpo.subarray(cabeca.length, cabeca.length + foto.length), foto);
+  assert.equal(new TextDecoder().decode(corpo.subarray(cabeca.length + foto.length)), '\r\n--fr--');
 });
 
 console.log(`\n${ok} testes passaram.`);

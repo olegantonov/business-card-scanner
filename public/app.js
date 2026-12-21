@@ -1017,7 +1017,36 @@ const ROTULO_EVENTO = {
 };
 
 async function carregarIntegracoes() {
-  await Promise.all([carregarTokens(), carregarWebhooks()]);
+  await Promise.all([carregarTokens(), carregarWebhooks(), carregarDrive()]);
+}
+
+async function carregarDrive() {
+  try {
+    const r = await api('/api/drive');
+    if (!r.ativo) {
+      $('situacaoDrive').innerHTML = `<div class="aviso atencao">Desligada: nenhuma conta Google conectada.
+        Quem mantém o sistema conecta com <code>node scripts/conectar-drive.mjs</code> (ver README).</div>`;
+      return;
+    }
+    const c = r.contagem;
+    const erro = r.ultimo_erro;
+    $('situacaoDrive').innerHTML = `
+      <div class="contato">
+        <b>${c.copiado} copiado(s) · ${c.pendente} aguardando cópia · ${c.erro} com erro</b>
+        ${erro ? `<span>Último erro, em ${new Date(erro.em).toLocaleString('pt-BR')}: ${escapar(erro.mensagem)}</span>` : ''}
+        <div class="botoes">
+          <button class="secundario" id="btnPastaDrive">Abrir a pasta no Drive</button>
+          ${c.erro ? '<button class="primario" id="btnRetomarDrive">Tentar de novo os que deram erro</button>' : ''}
+        </div>
+      </div>`;
+    $('btnPastaDrive').addEventListener('click', () => window.open(r.pasta, '_blank', 'noopener'));
+    $('btnRetomarDrive')?.addEventListener('click', async () => {
+      await api('/api/drive/retomar', { method: 'POST', body: '{}' });
+      carregarDrive();
+    });
+  } catch (e) {
+    $('situacaoDrive').innerHTML = `<div class="aviso erro">${escapar(e.message)}</div>`;
+  }
 }
 
 async function carregarTokens() {

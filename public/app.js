@@ -1034,12 +1034,30 @@ async function carregarDrive() {
       <div class="contato">
         <b>${c.copiado} copiado(s) · ${c.pendente} aguardando cópia · ${c.erro} com erro</b>
         ${erro ? `<span>Último erro, em ${new Date(erro.em).toLocaleString('pt-BR')}: ${escapar(erro.mensagem)}</span>` : ''}
+        <span>${r.planilha
+          ? `Planilha consolidada atualizada em ${new Date(r.planilha.atualizada_em).toLocaleString('pt-BR')} (refeita a cada 10 minutos quando algo muda).`
+          : 'A planilha consolidada ainda não foi criada: sai na próxima atualização, em até 10 minutos.'}</span>
         <div class="botoes">
+          ${r.planilha ? '<button class="primario" id="btnPlanilhaDrive">Abrir a planilha</button>' : ''}
+          <button class="secundario" id="btnAtualizarPlanilha">Atualizar a planilha agora</button>
           <button class="secundario" id="btnPastaDrive">Abrir a pasta no Drive</button>
           ${c.erro ? '<button class="primario" id="btnRetomarDrive">Tentar de novo os que deram erro</button>' : ''}
         </div>
       </div>`;
     $('btnPastaDrive').addEventListener('click', () => window.open(r.pasta, '_blank', 'noopener'));
+    $('btnPlanilhaDrive')?.addEventListener('click', () => window.open(r.planilha.link, '_blank', 'noopener'));
+    $('btnAtualizarPlanilha').addEventListener('click', async (ev) => {
+      ev.target.disabled = true;
+      ev.target.textContent = 'Atualizando...';
+      try {
+        const x = await api('/api/drive/planilha', { method: 'POST', body: '{}' });
+        if (!x.ok) throw new Error(x.motivo || 'Não foi possível atualizar a planilha.');
+      } catch (e) {
+        $('situacaoDrive').insertAdjacentHTML('beforeend', `<div class="aviso erro">${escapar(e.message)}</div>`);
+        return;
+      }
+      carregarDrive();
+    });
     $('btnRetomarDrive')?.addEventListener('click', async () => {
       await api('/api/drive/retomar', { method: 'POST', body: '{}' });
       carregarDrive();

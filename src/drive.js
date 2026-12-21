@@ -19,7 +19,12 @@
  * fim dos 30 s do waitUntil), a tentativa seguinte procura no Drive o que ja
  * subiu, pela propriedade contato_id, antes de enviar de novo. Assim nao
  * aparece foto duplicada na pasta.
+ *
+ * Na mesma pasta fica uma planilha do Google com todos os contatos, refeita
+ * pelo cron a cada 10 minutos quando algo mudou (sincronizarPlanilha).
  */
+
+import { listarParaExport, paraXlsx } from './db.js';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -155,19 +160,22 @@ async function pedir(token, url, opcoes = {}) {
   return { json, resp };
 }
 
-async function enviarArquivo(token, metadados, bytes, mime) {
+/** Cria o arquivo ou, com `existente`, troca o conteudo de um que ja esta la. */
+async function enviarArquivo(token, metadados, bytes, mime, existente = null) {
+  const destinoBase = existente ? `${UPLOAD}/${encodeURIComponent(existente)}` : UPLOAD;
+  const metodo = existente ? 'PATCH' : 'POST';
   if (bytes.length <= LIMITE_MULTIPART) {
     const fronteira = `cartao-${crypto.randomUUID()}`;
-    const { json } = await pedir(token, `${UPLOAD}?uploadType=multipart&fields=id`, {
-      method: 'POST',
+    const { json } = await pedir(token, `${destinoBase}?uploadType=multipart&fields=id`, {
+      method: metodo,
       headers: { 'content-type': `multipart/related; boundary=${fronteira}` },
       body: corpoMultipart(metadados, bytes, mime, fronteira)
     });
     return json.id;
   }
 
-  const { resp } = await pedir(token, `${UPLOAD}?uploadType=resumable&fields=id`, {
-    method: 'POST',
+  const { resp } = await pedir(token, `${destinoBase}?uploadType=resumable&fields=id`, {
+    method: metodo,
     headers: {
       'content-type': 'application/json; charset=UTF-8',
       'x-upload-content-type': mime,
@@ -359,6 +367,81 @@ export async function apagarCopia(env, id) {
   }
 }
 
+/* ---------- planilha consolidada ---------- */
+
+const MIME_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const MIME_PLANILHA_GOOGLE = 'application/vnd.google-apps.spreadsheet';
+const NOME_PLANILHA = 'Contatos do scanner (planilha consolidada)';
+/** Mude quando as colunas da exportacao mudarem: forca a planilha a ser refeita. */
+const LAYOUT_PLANILHA = 1;
+
+async function acharPlanilhas(token) {
+  const q = "appProperties has { key='tipo' and value='planilha' } and trashed = false";
+  const campos = 'files(id,webViewLink,modifiedTime,appProperties)';
+  const { json } = await pedir(
+    token,
+    `${API}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(campos)}&spaces=drive&orderBy=createdTime%20desc`
+  );
+  return json?.files || [];
+}
+
+/**
+ * Refaz a planilha do Drive a partir do banco, se algo mudou desde a ultima vez.
+ *
+ * Atualiza no mesmo arquivo, para o link continuar valendo. A excecao e quando
+ * houve exclusao de contato: o historico de versoes do Google Planilhas
+ * guardaria o excluido para sempre, entao sai uma planilha nova e a antiga vai
+ * para a lixeira, que o Google esvazia em 30 dias - a mesma regra das fotos.
+ */
+export async function sincronizarPlanilha(env, { forcar = false } = {}) {
+  if (!driveAtivo(env)) return { ok: false, motivo: 'desligado' };
+  try {
+    const estado = await env.DB.prepare(
+      'SELECT COUNT(*) AS n, MAX(atualizado_em) AS ultimo FROM contatos'
+    ).first();
+    // insercao e exclusao mudam a contagem; edicao muda o atualizado_em
+    const assinatura = `${LAYOUT_PLANILHA}|${estado?.n || 0}|${estado?.ultimo || ''}`;
+
+    const token = await tokenDeAcesso(env);
+    const [atual, ...sobras] = await acharPlanilhas(token);
+    if (sobras.length) await lixeira(token, sobras.map((f) => f.id));
+    if (atual && atual.appProperties?.assinatura === assinatura && !forcar) {
+      return { ok: true, motivo: 'sem_mudanca', id: atual.id };
+    }
+
+    let recriar = !atual;
+    if (atual) {
+      const exclusoes = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM eventos WHERE acao = 'excluido' AND criado_em > ?`
+      ).bind(atual.appProperties?.sincronizada_em || '').first();
+      recriar = (exclusoes?.n || 0) > 0;
+    }
+
+    const bytes = paraXlsx(await listarParaExport(env.DB, {}, 50_000), 'Contatos');
+    const propriedades = { tipo: 'planilha', assinatura, sincronizada_em: new Date().toISOString() };
+
+    if (!recriar) {
+      await enviarArquivo(token, { appProperties: propriedades }, bytes, MIME_XLSX, atual.id);
+      return { ok: true, id: atual.id };
+    }
+
+    const novo = await enviarArquivo(token, {
+      name: NOME_PLANILHA,
+      mimeType: MIME_PLANILHA_GOOGLE,
+      parents: [env.DRIVE_PASTA_ID],
+      description: 'Refeita sozinha a partir do scanner de cartões a cada 10 minutos. '
+        + 'Não edite: o que for alterado aqui some na próxima atualização. '
+        + 'Contém dados pessoais de terceiros: não compartilhe.',
+      appProperties: propriedades
+    }, bytes, MIME_XLSX);
+    if (atual) await lixeira(token, [atual.id]);
+    return { ok: true, id: novo, recriada: true };
+  } catch (e) {
+    console.error(`drive: nao atualizou a planilha: ${e?.message || e}`);
+    return { ok: false, motivo: String(e?.message || e).slice(0, 300) };
+  }
+}
+
 /** Resumo para a aba Integracoes. */
 export async function situacaoDrive(env) {
   const { results } = await env.DB.prepare(
@@ -372,9 +455,17 @@ export async function situacaoDrive(env) {
   const ultimo = await env.DB.prepare(
     `SELECT drive_erro, drive_em FROM contatos WHERE drive_erro IS NOT NULL ORDER BY drive_em DESC LIMIT 1`
   ).first();
+  let planilha = null;
+  if (driveAtivo(env)) {
+    try {
+      const [f] = await acharPlanilhas(await tokenDeAcesso(env));
+      if (f) planilha = { link: f.webViewLink, atualizada_em: f.appProperties?.sincronizada_em || f.modifiedTime };
+    } catch { /* a contagem acima continua valendo sem o link */ }
+  }
   return {
     ativo: driveAtivo(env),
     pasta: env.DRIVE_PASTA_ID ? `https://drive.google.com/drive/folders/${env.DRIVE_PASTA_ID}` : null,
+    planilha,
     contagem,
     ultimo_erro: ultimo ? { mensagem: ultimo.drive_erro, em: ultimo.drive_em } : null
   };

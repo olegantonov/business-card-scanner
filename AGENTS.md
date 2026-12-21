@@ -155,6 +155,13 @@ os arquivos com `appProperties.contato_id` antes de enviar, para não duplicar f
 não tire essa busca. O escopo OAuth é `drive.file`, então o Worker só enxerga o que
 ele criou; uma pasta criada à mão no Drive não serve de destino.
 
+A planilha consolidada (`sincronizarPlanilha()`) é achada pela `appProperties.tipo =
+planilha`, não pelo nome. Ela é refeita no mesmo arquivo quando a assinatura (contagem +
+maior `atualizado_em` + `LAYOUT_PLANILHA`) muda; se houve evento `excluido` desde a
+última vez, sai arquivo novo e o antigo vai para a lixeira, porque o histórico de
+versões do Google Planilhas não pode ser apagado pela API. Ao mudar as colunas de
+`COLUNAS_EXPORT`, suba `LAYOUT_PLANILHA` para forçar a refação.
+
 Só contato **confirmado** vai para o Drive, pela mesma regra da base. Exclusão no
 sistema manda os arquivos para a lixeira do Drive (LGPD); ao mexer em
 exclusão, preserve isso.

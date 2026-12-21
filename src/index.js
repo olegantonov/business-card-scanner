@@ -17,7 +17,7 @@ import { rotearPublica, contatoPublico, novoToken, hashToken } from './publica.j
 import { disparar, EVENTOS, novoSegredo, testar, podarEntregas } from './webhooks.js';
 import {
   copiarContato, copiarVarios, copiarPendentes, atualizarCopia, apagarCopia,
-  situacaoDrive, retomarErros
+  situacaoDrive, retomarErros, sincronizarPlanilha
 } from './drive.js';
 
 const json = (dados, status = 200) => new Response(JSON.stringify(dados), {
@@ -248,6 +248,10 @@ export default {
     ctx.waitUntil(varrerFila(env, 10));
     ctx.waitUntil(podarEntregas(env));
     ctx.waitUntil(copiarPendentes(env, { limite: 20, prazoMs: 45_000 }));
+    // a planilha do Drive e refeita de 10 em 10 minutos, e so se algo mudou
+    if (new Date(evento.scheduledTime).getUTCMinutes() % 10 === 0) {
+      ctx.waitUntil(sincronizarPlanilha(env));
+    }
   },
 
   async fetch(request, env, ctx) {
@@ -411,6 +415,10 @@ export default {
         const n = await retomarErros(env);
         if (n) ctx.waitUntil(copiarPendentes(env, { limite: 10, prazoMs: 20_000 }));
         return json({ ok: true, retomados: n });
+      }
+      if (caminho === '/api/drive/planilha' && metodo === 'POST') {
+        // espera terminar: quem clicou quer ver o link novo na resposta
+        return json(await sincronizarPlanilha(env, { forcar: true }));
       }
       if (testeHook && metodo === 'POST') return json(await testar(env, testeHook[1]));
       if (idHook && metodo === 'DELETE') {

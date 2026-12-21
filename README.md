@@ -15,9 +15,9 @@ pessoa da equipe confere a leitura antes de gravar na base.
   precisam de uma lista de contatos conferida, com setor, prioridade e temas. A
   interface está em português e aceita uma faixa institucional opcional (brasão e
   nome do órgão).
-- **Estado atual:** versão 1.1.0 no `package.json`. O fluxo funciona de ponta a ponta:
+- **Estado atual:** versão 1.2.0 no `package.json`. O fluxo funciona de ponta a ponta:
   captura, fila, leitura, conferência, planilha, API de consulta, webhooks e cópia
-  opcional no Google Drive. Os testes automáticos cobrem só as funções puras (22
+  opcional no Google Drive (fotos e planilha consolidada). Os testes automáticos cobrem só as funções puras (22
   testes em `npm test`). Fila, acesso e
   webhooks não têm teste automatizado.
 - **Como rodar:** você precisa de uma conta na Cloudflare e de uma chave da API do
@@ -60,7 +60,8 @@ pessoa da equipe confere a leitura antes de gravar na base.
 - **API de consulta** somente leitura e **webhooks** assinados para outros sistemas,
   com documentação em `/docs`.
 - **Cópia no Google Drive (opcional):** as fotos de cada contato confirmado vão para
-  uma pasta privada no Drive, com os dados na descrição do arquivo.
+  uma pasta privada no Drive, com os dados na descrição do arquivo, e uma planilha do
+  Google com todos os contatos fica na mesma pasta, atualizada sozinha.
 - Campos de origem (evento e local): você preenche uma vez e eles valem para os
   cartões seguintes do mesmo evento.
 
@@ -309,6 +310,16 @@ para uma pasta privada no Google Drive logo depois da confirmação:
   esvazia sozinho em 30 dias.
 - **Cartão ainda na fila:** não vai para o Drive, assim como não vai para a base.
 
+Na mesma pasta fica a **planilha consolidada**, *Contatos do scanner (planilha
+consolidada)*: uma planilha do Google com todos os contatos confirmados, nas mesmas
+colunas do botão *Baixar planilha*. O cron a refaz a cada 10 minutos, só quando algum
+contato foi criado, editado ou excluído. Ela serve só para leitura: o que alguém
+editar nela some na atualização seguinte. A atualização acontece no mesmo arquivo, e
+o link não muda. A exceção é a exclusão de contato. Como o histórico de versões do
+Google Planilhas guardaria o contato excluído, o sistema cria uma planilha nova e
+manda a antiga para a lixeira, que se esvazia em 30 dias, como as fotos. O botão
+*Abrir a planilha* da aba Integrações sempre leva à atual.
+
 Os contatos que já existiam quando a cópia foi ligada sobem aos poucos pelo cron, cerca
 de 10 por minuto (cada cópia leva uns 4 s), dos mais antigos para os mais novos. Num lote grande de aprovação, o que
 não couber nos 30 s do `waitUntil` também fica para o cron.
@@ -334,7 +345,8 @@ for o caso.
 
 **Acompanhar.** A aba *Integrações* (só administração) mostra quantos contatos já
 foram copiados, quantos aguardam e quantos deram erro, com a última mensagem de
-erro. Cada contato tem 6 tentativas, com 10 minutos entre elas. Depois disso, fica
+erro, e quando a planilha foi atualizada. *Atualizar a planilha agora* refaz a
+planilha na hora, sem esperar o cron. Cada contato tem 6 tentativas, com 10 minutos entre elas. Depois disso, fica
 como erro até alguém clicar em *Tentar de novo os que deram erro*.
 
 **Reconectar** (autorização revogada ou vencida): rode o script de novo passando a
@@ -507,7 +519,7 @@ background, and a team member reviews the result before it goes into the contact
   contact list with sector, priority and topics. The interface is in Brazilian
   Portuguese and supports an optional institutional header (coat of arms and agency
   name).
-- **Status:** version 1.1.0 in `package.json`. The full flow works: capture, queue,
+- **Status:** version 1.2.0 in `package.json`. The full flow works: capture, queue,
   reading, human review (one by one or in batches of up to 50), `.xlsx`/CSV export, a
   read-only `/v1` API with bearer tokens, HMAC-SHA256 signed webhooks and an optional
   Google Drive backup of confirmed cards (`scripts/conectar-drive.mjs`). Automated

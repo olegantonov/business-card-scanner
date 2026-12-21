@@ -1,6 +1,6 @@
 {
   "name": "cartoes-gabinete",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Scanner de cartoes de visita com IA generativa (Google Gemini) - Cloudflare Workers + D1",
   "type": "module",

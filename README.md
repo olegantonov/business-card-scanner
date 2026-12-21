@@ -309,8 +309,8 @@ para uma pasta privada no Google Drive logo depois da confirmação:
   esvazia sozinho em 30 dias.
 - **Cartão ainda na fila:** não vai para o Drive, assim como não vai para a base.
 
-Os contatos que já existiam quando a cópia foi ligada sobem aos poucos pelo cron, 20
-por minuto, dos mais antigos para os mais novos. Num lote grande de aprovação, o que
+Os contatos que já existiam quando a cópia foi ligada sobem aos poucos pelo cron, cerca
+de 10 por minuto (cada cópia leva uns 4 s), dos mais antigos para os mais novos. Num lote grande de aprovação, o que
 não couber nos 30 s do `waitUntil` também fica para o cron.
 
 **Como ligar.** Você precisa de um cliente OAuth do tipo *App para computador*, num

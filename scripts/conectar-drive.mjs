@@ -189,7 +189,7 @@ try {
     DRIVE_PASTA_ID: pasta.id
   });
 
-  console.log('\nPronto. O cron copia a partir do próximo minuto: 20 contatos por minuto,');
+  console.log('\nPronto. O cron copia a partir do próximo minuto, cerca de 10 contatos por minuto,');
   console.log('dos mais antigos para os mais novos. Acompanhe na aba Integrações.');
 } catch (e) {
   sair(e.message);
